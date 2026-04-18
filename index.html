@@ -254,6 +254,17 @@
 
   .divider{width:32px;height:1px;background:var(--card-border);margin:0 auto 28px;opacity:.6;}
 
+  .notif-toast{
+    position:fixed;top:16px;left:50%;transform:translateX(-50%) translateY(-80px);
+    background:rgba(250,248,244,.96);backdrop-filter:blur(16px);
+    border:1px solid var(--card-border);border-radius:14px;
+    padding:12px 22px;font-size:.82em;color:var(--text2);
+    box-shadow:0 4px 24px rgba(0,0,0,.08);z-index:200;
+    transition:transform .4s cubic-bezier(.4,0,.2,1),opacity .4s;opacity:0;
+    pointer-events:none;letter-spacing:.3px;white-space:nowrap;
+  }
+  .notif-toast.show{transform:translateX(-50%) translateY(0);opacity:1;}
+
   @media(max-width:380px){
     .timer-ring-container{width:196px;height:196px;}
     .time{font-size:3.2em;}
@@ -265,6 +276,8 @@
 </style>
 </head>
 <body>
+
+<div class="notif-toast" id="notif-toast"></div>
 
 <div class="container" id="app-container">
   <div id="welcome-page">
@@ -421,11 +434,45 @@
   var todayFocusSeconds=0;
   var todayPomodoros=0;
 
+  var startTimestamp=null;
+  var startTimeLeft=0;
+  var focusAtStart=0;
+
   var encourageFocus=['保持专注，不疾不徐','沉浸此刻，安然前行','心无旁骛，步履不停','静下心来，一切都好','认真的时间，从不辜负'];
   var encourageShort=['休息片刻，调整呼吸','放松一下，看看远方','闭眼深呼吸，舒展肩膀'];
   var encourageLong=['好好休息，你值得','起身活动，放空自己','泡杯茶，享受这段留白'];
 
   function pick(a){return a[Math.floor(Math.random()*a.length)];}
+
+  /* ===== 通知权限 ===== */
+  var notifAllowed=false;
+  function requestNotifPermission(){
+    if(!('Notification' in window))return;
+    if(Notification.permission==='granted'){notifAllowed=true;return;}
+    if(Notification.permission!=='denied'){
+      Notification.requestPermission().then(function(p){notifAllowed=p==='granted';});
+    }
+  }
+  function sendNotification(title,body){
+    if(!notifAllowed)return;
+    try{new Notification(title,{body:body,icon:'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y=".9em" font-size="90">🍅</text></svg>'});}catch(e){}
+  }
+  function showToast(msg){
+    var el=document.getElementById('notif-toast');
+    el.textContent=msg;el.classList.add('show');
+    setTimeout(function(){el.classList.remove('show');},3000);
+  }
+
+  /* ===== 标签页标题 ===== */
+  var originalTitle='🍅 番茄时钟';
+  function updatePageTitle(){
+    if(running){
+      var modeLabel={focus:'专注',short:'休息',long:'休息'};
+      document.title=fmtTime(timeLeft)+' · '+modeLabel[currentMode]+' — 🍅';
+    }else{
+      document.title=originalTitle;
+    }
+  }
 
   function updateGreeting(){
     var h=new Date().getHours(),t='你好';
@@ -462,6 +509,7 @@
     document.getElementById('float-round').textContent=ri;
     updateRing();
     updateFloatInfo();
+    updatePageTitle();
   }
 
   function updateFloatInfo(){
@@ -476,6 +524,7 @@
     document.getElementById('welcome-page').style.display='none';
     document.getElementById('main-page').style.display='block';
     updateGreeting();updateEncourage();updateDisplay();
+    requestNotifPermission();
   };
   document.getElementById('nickname-input').addEventListener('keydown',function(e){if(e.key==='Enter')enterApp();});
 
@@ -498,23 +547,51 @@
 
   window.toggleTimer=function(){if(running)doStop();else doStart();};
 
+  function tick(){
+    var now=Date.now();
+    var elapsed=Math.floor((now-startTimestamp)/1000);
+    timeLeft=Math.max(0,startTimeLeft-elapsed);
+    if(currentMode==='focus'){
+      todayFocusSeconds=focusAtStart+Math.min(elapsed,startTimeLeft);
+    }
+    updateDisplay();
+    if(timeLeft<=0){
+      doStop();playSound();onTimerDone();
+    }
+  }
+
   function doStart(){
     running=true;
+    startTimestamp=Date.now();
+    startTimeLeft=timeLeft;
+    focusAtStart=todayFocusSeconds;
     document.getElementById('btn-start').textContent='暂停';
     document.getElementById('float-play-btn').textContent='⏸';
-    interval=setInterval(function(){
-      timeLeft--;
-      if(currentMode==='focus')todayFocusSeconds++;
-      if(timeLeft<0){doStop();playSound();onTimerDone();return;}
-      updateDisplay();
-    },1000);
+    interval=setInterval(tick,500);
+    updatePageTitle();
   }
 
   function doStop(){
+    if(!running){
+      document.getElementById('btn-start').textContent='开始';
+      document.getElementById('float-play-btn').textContent='▶';
+      return;
+    }
+    var now=Date.now();
+    var elapsed=Math.floor((now-startTimestamp)/1000);
+    timeLeft=Math.max(0,startTimeLeft-elapsed);
+    if(currentMode==='focus'){
+      todayFocusSeconds=focusAtStart+Math.min(elapsed,startTimeLeft);
+    }
     running=false;clearInterval(interval);interval=null;
     document.getElementById('btn-start').textContent='开始';
     document.getElementById('float-play-btn').textContent='▶';
+    updateDisplay();
   }
+
+  document.addEventListener('visibilitychange',function(){
+    if(!document.hidden&&running){tick();}
+  });
 
   window.resetTimer=function(){
     doStop();currentRound=1;currentMode='focus';
@@ -553,16 +630,19 @@
       todayPomodoros++;
       if(currentRound>=totalRounds){
         showDone('🍅',nickname+'，全部 '+totalRounds+' 轮已完成','重新开始','稍后');
+        sendNotification('🍅 全部轮次完成！',nickname+'，太棒了！共专注 '+fmtFocusTime(todayFocusSeconds));
         currentRound=1;currentMode='focus';
         timeLeft=durations.focus*60;totalTime=durations.focus*60;
       }else{
         showDone('☕','这一段做得很好，该休息了','开始休息','稍后');
+        sendNotification('🍅 专注完成','第 '+currentRound+' 轮结束，休息一下吧');
         currentMode='short';
         timeLeft=durations.short*60;totalTime=durations.short*60;
         currentRound++;
       }
     }else{
       showDone('🍅','休息结束，准备好了吗','开始专注','稍后');
+      sendNotification('☕ 休息结束','准备好继续专注了吗？');
       currentMode='focus';
       timeLeft=durations.focus*60;totalTime=durations.focus*60;
     }
